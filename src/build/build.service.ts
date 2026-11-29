@@ -1,8 +1,8 @@
-import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "prisma/prisma.service";
 import { CreateBuildDto } from "./dto/create-build.dto";
-import { title } from "process";
 import { BuildSort } from "./enums/build-sort";
+import { BuildStatus } from "./enums/build-status";
 import { FilesService } from "src/files/files.service";
 import { UpdateBuildDto } from "./dto/update-build.dto";
 
@@ -44,6 +44,8 @@ export class BuildService {
         }[sort ?? BuildSort.NEWEST];
 
         const where = {
+            status: BuildStatus.PUBLISHED,
+
             ...(search && {
                 OR: [
                     {
@@ -109,29 +111,53 @@ export class BuildService {
             this.prisma.build.count({ where }),
         ]);
 
+        const buildIds = builds.map(build => build.id);
         let likedBuildIds = new Set<string>();
+        let progressByBuildId = new Map<string, { percent: number; status: string }>();
 
         if (userId) {
-            const userLikes = await this.prisma.buildLike.findMany({
-                where: {
-                    userId,
-                    buildId: {
-                        in: builds.map(build => build.id)
+            const [userLikes, userProgress] = await Promise.all([
+                this.prisma.buildLike.findMany({
+                    where: {
+                        userId,
+                        buildId: {
+                            in: buildIds,
+                        },
                     },
-                },
-                select: {
-                    buildId: true
-                }
-            });
+                    select: {
+                        buildId: true
+                    }
+                }),
+                this.prisma.buildProgress.findMany({
+                    where: {
+                        userId,
+                        buildId: {
+                            in: buildIds,
+                        },
+                    },
+                    select: {
+                        buildId: true,
+                        percent: true,
+                        status: true,
+                    },
+                }),
+            ]);
 
             likedBuildIds = new Set(
                 userLikes.map(like => like.buildId)
+            );
+            progressByBuildId = new Map(
+                userProgress.map(progress => [progress.buildId, {
+                    percent: progress.percent,
+                    status: progress.status,
+                }]),
             );
         }
 
         const result = builds.map(build => ({
             ...build,
             isLiked: likedBuildIds.has(build.id),
+            progress: progressByBuildId.get(build.id) ?? null,
         }))
 
         const totalPages = Math.ceil(total / limit);
@@ -149,33 +175,81 @@ export class BuildService {
         }
     }
 
+    async getMyBuilds(
+        userId: string,
+        page: number,
+        limit: number,
+        status?: BuildStatus,
+    ) {
+        const skip = (page - 1) * limit;
+
+        const where = {
+            userId,
+            ...(status && { status }),
+        };
+
+        const [builds, total] = await Promise.all([
+            this.prisma.build.findMany({
+                where,
+                skip,
+                take: limit,
+                orderBy: {
+                    updatedAt: 'desc',
+                },
+                include: {
+                    category: true,
+                    tags: {
+                        include: {
+                            tag: true,
+                        },
+                    },
+                    _count: {
+                        select: {
+                            likes: true,
+                            comments: true,
+                        },
+                    },
+                },
+            }),
+            this.prisma.build.count({ where }),
+        ]);
+
+        const totalPages = Math.ceil(total / limit);
+
+        return {
+            data: builds,
+            meta: {
+                page,
+                limit,
+                total,
+                totalPages,
+                hasNextPage: page < totalPages,
+                hasPreviousPage: page > 1,
+            },
+        };
+    }
+
     async createBuild(
         data: CreateBuildDto,
         userId: string,
     ) {
-        const tags = await Promise.all(
-            data.tags.map((tag) => {
-                const slug = tag.trim().toLowerCase();
+        const status = data.status ?? BuildStatus.DRAFT;
+        this.assertAuthorCanSetStatus(status);
 
-                return this.prisma.tag.upsert({
-                    where: {
-                        slug,
-                    },
-                    update: {},
-                    create: {
-                        name: tag.trim(),
-                        slug,
-                    },
-                });
-            }),
-        );
+        if (status === BuildStatus.PUBLISHED) {
+            this.assertPublishable(data);
+        }
+
+        const tags = await this.upsertTags(data.tags ?? []);
 
         return this.prisma.build.create({
             data: {
                 title: data.title,
                 description: data.description,
-                photos: data.photos,
+                photos: data.photos ?? [],
                 schematicUrl: data.schematicUrl,
+                status,
+                publishedAt: status === BuildStatus.PUBLISHED ? new Date() : null,
 
                 userId,
                 categoryId: data.categoryId,
@@ -246,24 +320,47 @@ export class BuildService {
             throw new NotFoundException('Build not found');
         }
 
+        const isOwner = userId != null && build.userId === userId;
+
+        if (build.status !== BuildStatus.PUBLISHED && !isOwner) {
+            throw new NotFoundException('Build not found');
+        }
+
         let isLiked = false;
+        let progress: { percent: number; status: string } | null = null;
 
         if (userId) {
-            const like = await this.prisma.buildLike.findUnique({
-                where: {
-                    userId_buildId: {
-                        userId,
-                        buildId: id,
+            const [like, savedProgress] = await Promise.all([
+                this.prisma.buildLike.findUnique({
+                    where: {
+                        userId_buildId: {
+                            userId,
+                            buildId: id,
+                        },
                     },
-                },
-            });
+                }),
+                this.prisma.buildProgress.findUnique({
+                    where: {
+                        userId_buildId: {
+                            userId,
+                            buildId: id,
+                        },
+                    },
+                    select: {
+                        percent: true,
+                        status: true,
+                    },
+                }),
+            ]);
 
             isLiked = !!like;
+            progress = savedProgress;
         }
 
         return {
             ...build,
             isLiked,
+            progress,
         };
     }
 
@@ -282,13 +379,35 @@ export class BuildService {
             throw new NotFoundException('Build not found');
         }
 
-        const removedPhotos = build.photos.filter(
-            (photo) => !data.photos!.includes(photo),
-        );
+        if (build.status === BuildStatus.BLOCKED) {
+            throw new ForbiddenException('This build is blocked');
+        }
 
-        const filesToDelete = [...removedPhotos];
+        if (data.status) {
+            this.assertAuthorCanSetStatus(data.status);
+        }
+
+        const nextStatus = data.status ?? build.status;
+
+        if (nextStatus === BuildStatus.PUBLISHED) {
+            this.assertPublishable({
+                title: data.title !== undefined ? data.title : build.title ?? undefined,
+                description: data.description !== undefined ? data.description : build.description ?? undefined,
+                schematicUrl: data.schematicUrl !== undefined ? data.schematicUrl : build.schematicUrl ?? undefined,
+                categoryId: data.categoryId !== undefined ? data.categoryId : build.categoryId ?? undefined,
+            });
+        }
+
+        const filesToDelete: string[] = [];
+
+        if (data.photos !== undefined) {
+            filesToDelete.push(
+                ...build.photos.filter((photo) => !data.photos!.includes(photo)),
+            );
+        }
 
         if (
+            data.schematicUrl !== undefined &&
             build.schematicUrl &&
             build.schematicUrl !== data.schematicUrl
         ) {
@@ -296,18 +415,22 @@ export class BuildService {
         }
 
         if (data.tags) {
+            const tags = await this.upsertTags(data.tags);
+
             await this.prisma.buildTag.deleteMany({
                 where: {
                     buildId: build.id,
                 },
             });
 
-            await this.prisma.buildTag.createMany({
-                data: data.tags.map((tagId) => ({
-                    buildId: build.id,
-                    tagId,
-                })),
-            });
+            if (tags.length > 0) {
+                await this.prisma.buildTag.createMany({
+                    data: tags.map((tag) => ({
+                        buildId: build.id,
+                        tagId: tag.id,
+                    })),
+                });
+            }
         }
 
         await Promise.all(
@@ -317,11 +440,16 @@ export class BuildService {
         return this.prisma.build.update({
             where: { id: build.id },
             data: {
-                title: data.title,
-                description: data.description,
-                photos: data.photos,
-                schematicUrl: data.schematicUrl,
-            }
+                ...(data.title !== undefined && { title: data.title }),
+                ...(data.description !== undefined && { description: data.description }),
+                ...(data.photos !== undefined && { photos: data.photos }),
+                ...(data.schematicUrl !== undefined && { schematicUrl: data.schematicUrl }),
+                ...(data.categoryId !== undefined && { categoryId: data.categoryId }),
+                ...(data.status !== undefined && { status: data.status }),
+                ...(nextStatus === BuildStatus.PUBLISHED && !build.publishedAt && {
+                    publishedAt: new Date(),
+                }),
+            },
         })
     }
 
@@ -335,6 +463,10 @@ export class BuildService {
 
         if (!build) {
             throw new NotFoundException('Build not found');
+        }
+
+        if (build.status === BuildStatus.BLOCKED) {
+            throw new ForbiddenException('This build is blocked');
         }
 
         const filesToDelete = [
@@ -356,5 +488,53 @@ export class BuildService {
                 id
             }
         })
+    }
+
+    private assertAuthorCanSetStatus(status: BuildStatus) {
+        if (status === BuildStatus.BLOCKED) {
+            throw new ForbiddenException('You cannot block a build');
+        }
+    }
+
+    private assertPublishable(build: {
+        title?: string | null;
+        description?: string | null;
+        schematicUrl?: string | null;
+        categoryId?: string | null;
+    }) {
+        if (!build.title?.trim()) {
+            throw new BadRequestException('Title is required to publish');
+        }
+
+        if (build.description == null) {
+            throw new BadRequestException('Description is required to publish');
+        }
+
+        if (!build.schematicUrl) {
+            throw new BadRequestException('Schematic is required to publish');
+        }
+
+        if (!build.categoryId) {
+            throw new BadRequestException('Category is required to publish');
+        }
+    }
+
+    private upsertTags(tagNames: string[]) {
+        return Promise.all(
+            tagNames.map((tag) => {
+                const slug = tag.trim().toLowerCase();
+
+                return this.prisma.tag.upsert({
+                    where: {
+                        slug,
+                    },
+                    update: {},
+                    create: {
+                        name: tag.trim(),
+                        slug,
+                    },
+                });
+            }),
+        );
     }
 }

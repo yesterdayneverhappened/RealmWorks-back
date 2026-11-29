@@ -1,7 +1,4 @@
-import { PartialType } from "@nestjs/mapped-types";
-import { IsArray, IsOptional, IsString } from "class-validator";
+import { PartialType } from "@nestjs/swagger";
 import { CreateBuildDto } from "./create-build.dto";
 
-export class UpdateBuildDto extends PartialType(
-  CreateBuildDto,
-) { }
+export class UpdateBuildDto extends PartialType(CreateBuildDto) {}

@@ -1,25 +1,51 @@
-import { IsArray, IsNotEmpty, IsString, IsUrl, MaxLength } from "class-validator";
+import { ApiPropertyOptional } from "@nestjs/swagger";
+import { IsArray, IsIn, IsNotEmpty, IsOptional, IsString, MaxLength } from "class-validator";
+import { AUTHOR_BUILD_STATUSES, BuildStatus } from "../enums/build-status";
 
 export class CreateBuildDto {
-    @IsNotEmpty()
+    @ApiPropertyOptional()
+    @IsOptional()
     @IsString()
-    title: string;
+    @IsNotEmpty()
+    title?: string;
 
+    @ApiPropertyOptional({ maxLength: 228 })
+    @IsOptional()
     @IsString()
     @MaxLength(228)
-    description: string;
+    description?: string;
 
+    @ApiPropertyOptional({ type: [String], description: "R2 keys of uploaded photos" })
+    @IsOptional()
     @IsArray()
-    photos: string[];
+    photos?: string[];
 
+    @ApiPropertyOptional({ description: "R2 key of the schematic file" })
+    @IsOptional()
     @IsString()
-    schematicUrl: string;
+    schematicUrl?: string;
 
+    @ApiPropertyOptional()
+    @IsOptional()
+    @IsString()
     @IsNotEmpty()
-    @IsString()
-    categoryId: string;
+    categoryId?: string;
 
+    @ApiPropertyOptional({
+        type: [String],
+        description: "Tag names. Missing tags are created.",
+    })
+    @IsOptional()
     @IsArray()
     @IsString({ each: true })
-    tags: string[];
+    tags?: string[];
+
+    @ApiPropertyOptional({
+        enum: AUTHOR_BUILD_STATUSES,
+        default: BuildStatus.DRAFT,
+        description: "Draft, published, or hidden. Blocked cannot be set by the author.",
+    })
+    @IsOptional()
+    @IsIn(AUTHOR_BUILD_STATUSES)
+    status?: BuildStatus;
 }

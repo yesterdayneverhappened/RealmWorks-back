@@ -10,8 +10,23 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express/multer';
+import { ApiBody, ApiConsumes, ApiOkResponse, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { FilesService } from './files.service';
 
+const fileUploadBody = {
+  schema: {
+    type: 'object',
+    required: ['file'],
+    properties: {
+      file: {
+        type: 'string',
+        format: 'binary',
+      },
+    },
+  },
+};
+
+@ApiTags('files')
 @Controller('files')
 export class FilesController {
   constructor(
@@ -19,6 +34,18 @@ export class FilesController {
   ) { }
 
   @Post('image')
+  @ApiOperation({ summary: 'Upload an image' })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(fileUploadBody)
+  @ApiOkResponse({
+    description: 'JPEG, PNG, or WebP up to 5 MB. Returns the R2 object key.',
+    schema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string' },
+      },
+    },
+  })
   @UseInterceptors(FileInterceptor('file'))
   uploadImage(
     @UploadedFile(
@@ -39,6 +66,18 @@ export class FilesController {
   }
 
   @Post('schematic')
+  @ApiOperation({ summary: 'Upload a schematic' })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(fileUploadBody)
+  @ApiOkResponse({
+    description: '.schematic or .schem up to 20 MB. Returns the R2 object key.',
+    schema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string' },
+      },
+    },
+  })
   @UseInterceptors(FileInterceptor('file'))
   uploadSchematic(
     @UploadedFile(
@@ -56,6 +95,17 @@ export class FilesController {
   }
 
   @Get('url')
+  @ApiOperation({ summary: 'Get a signed file URL' })
+  @ApiQuery({ name: 'key', description: 'R2 object key' })
+  @ApiOkResponse({
+    description: 'URL is valid for 15 minutes.',
+    schema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+      },
+    },
+  })
   getFileUrl(
     @Query('key') key: string,
   ) {
