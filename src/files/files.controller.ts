@@ -38,7 +38,7 @@ export class FilesController {
   @ApiConsumes('multipart/form-data')
   @ApiBody(fileUploadBody)
   @ApiOkResponse({
-    description: 'JPEG, PNG, or WebP up to 5 MB. Returns the R2 object key.',
+    description: 'JPEG, PNG, or WebP up to 12 MB. The file is stored as WebP. Returns the R2 object key.',
     schema: {
       type: 'object',
       properties: {
@@ -52,7 +52,7 @@ export class FilesController {
       new ParseFilePipe({
         validators: [
           new MaxFileSizeValidator({
-            maxSize: 5 * 1024 * 1024,
+            maxSize: 12 * 1024 * 1024,
           }),
 
           new FileTypeValidator({
@@ -91,7 +91,7 @@ export class FilesController {
     )
     file: Express.Multer.File,
   ) {
-    return this.filesService.uploadSchematic;
+    return this.filesService.uploadSchematic(file);
   }
 
   @Get('url')

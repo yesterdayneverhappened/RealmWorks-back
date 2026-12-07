@@ -7,6 +7,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { ConfigService } from '@nestjs/config';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import sharp from 'sharp';
 
 @Injectable()
 export class FilesService {
@@ -35,7 +36,18 @@ export class FilesService {
   }
 
   async uploadImage(file: Express.Multer.File) {
-    const key = `builds/photos/${crypto.randomUUID()}`;
+    let body: Buffer;
+
+    try {
+      body = await sharp(file.buffer)
+        .rotate()
+        .webp({ quality: 80 })
+        .toBuffer();
+    } catch {
+      throw new BadRequestException('Could not convert the image to WebP');
+    }
+
+    const key = `builds/photos/${crypto.randomUUID()}.webp`;
 
     await this.r2.send(
       new PutObjectCommand({
@@ -45,9 +57,9 @@ export class FilesService {
 
         Key: key,
 
-        Body: file.buffer,
+        Body: body,
 
-        ContentType: file.mimetype,
+        ContentType: 'image/webp',
       }),
     );
 
@@ -97,7 +109,7 @@ export class FilesService {
     await this.r2.send(
       new PutObjectCommand({
         Bucket: this.configService.getOrThrow<string>(
-          'R2_BUSCKET_NAME',
+          'R2_BUCKET_NAME',
         ),
 
         Key: key,
